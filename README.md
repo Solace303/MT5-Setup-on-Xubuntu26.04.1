@@ -348,3 +348,76 @@ if client.initialize():
 1. **Full Compatibility:** Because you use native Windows Python inside Wine, `MetaTrader5` interacts with its native Windows DLL environment without wrapper translation issues.
 2. **Version Control:** Pinning matching `rpyc` versions (`rpyc==5.2.3`) completely eliminates protocol handshake errors.
 3. **Resilience:** Explicitly killing `wineserver` and orphaned processes in your launch script guarantees you will never hit `WinError 10048` address-in-use blocks when rebooting your environment.
+
+
+## Running Multiple MT5 Instances (Master / Slave Setup)
+
+### Video Walkthrough
+- [How To Install And Run Multiple MT5 Instances In Ubuntu (Linux)](https://www.youtube.com/watch?v=sW7o2Cjp6OQ) — useful for visualizing terminal separation on Linux
+
+A single MetaTrader 5 terminal can only stay logged in to one account at a time. To run a local trade copier on Xubuntu/Wine, you need one isolated MT5 installation per account—each launched in **portable mode** (`/portable`) so its data, logs, and settings stay inside its own folder instead of colliding in a shared `AppData` directory.
+
+### 1. Create Isolated Instance Folders
+Assuming your first working terminal is installed in `C:\MT5-Instances\master` inside your Wine prefix:
+
+1. **Close all running MT5 terminals** completely.
+2. Duplicate the base folder for each account you need:
+   ```bash
+   WINEPREFIX="$HOME/.wine" # Adjust if you use a custom Wine prefix
+   BASE="$WINEPREFIX/drive_c/MT5-Instances"
+
+   mkdir -p "$BASE"
+   cp -a "$BASE/master" "$BASE/slave_1"
+   # Repeat for slave_2, slave_3, etc.
+   ```
+3. *(Optional)* Remove cached account/log artifacts from the copied folder so the slave starts clean:
+   ```bash
+   rm -rf "$BASE/slave_1/Config/accounts.dat" "$BASE/slave_1/Logs/"*
+   ```
+
+### 2. Launch Each Instance with `/portable`
+Always pass `/portable` so MT5 stores its `MQL5/`, `Config/`, and `Logs/` directories inside that specific instance folder rather than sharing them across terminals.
+
+Create lightweight launcher scripts (e.g., `~/launch_master.sh` and `~/launch_slave_1.sh`):
+
+```bash
+#!/usr/bin/env bash
+# ~/launch_master.sh
+WINEPREFIX="$HOME/.wine" wine "C:\\MT5-Instances\\master\\terminal64.exe" /portable > /tmp/mt5_master_wine.log 2>&1 &
+```
+
+```bash
+#!/usr/bin/env bash
+# ~/launch_slave_1.sh
+WINEPREFIX="$HOME/.wine" wine "C:\\MT5-Instances\\slave_1\\terminal64.exe" /portable > /tmp/mt5_slave_1_wine.log 2>&1 &
+```
+
+Make them executable:
+```bash
+chmod +x ~/launch_master.sh ~/launch_slave_1.sh
+```
+
+> **Tip:** Redirecting Wine's `stdout`/`stderr` (`> /tmp/mt5_*_wine.log 2>&1`) keeps harmless Wine UI noise out of your terminal while you debug.
+
+### 3. Log In & Pin Per-Terminal Settings
+For **every** instance (`master`, `slave_1`, etc.):
+1. Open **File → Login to Trade Account** (not *Open an Account*).
+2. Enter the exact **Login**, **Password**, and **Server** from your broker's dashboard and check **Save password**.
+3. Enable **Algo Trading** on the toolbar (it is **per-terminal**, not global).
+4. Configure **Tools → Options → Expert Advisors** (e.g., WebRequest URLs, DLL imports) separately in each terminal.
+5. Keep **one chart open per terminal**, lower `Max bars in chart` (e.g., `5000`), hide unused symbols in Market Watch, and disable the News feed to minimize RAM usage.
+
+---
+
+## Common Potholes & Trade Copier Pitfalls
+
+| Pothole | Why It Happens | Fix |
+| :--- | :--- | :--- |
+| **Settings & EAs overwrite each other** | Launching copied folders *without* `/portable` causes all terminals to share the same `AppData` folder. | Always pass `/portable` in every launcher script and shortcut. |
+| **Reading Wine stdout instead of MT5 logs** | Wine floods stdout with `err:toolbar:ToolbarWindowProc` and `fixme:uxtheme` stubs that look like crashes but are harmless GUI noise. | Check MT5's real logs via **File → Open Data Folder → `logs/`** (or **Toolbox → Journal**), and look for `YYYY.MM.DD` `Network` authorization lines. |
+| **Hidden Status Bar hides disconnects** | On compact layouts or minimized Toolbox panels, the bottom-right connection/ping readout can be hidden. | Enable **View → Status Bar** and keep the **Journal** tab visible during initial login testing. |
+| **One broker server works while others fail (e.g., `Trial10` vs. `Trial9`)** | Broker demo servers live on separate clusters/access points; ISP/DNS routing can reach one cluster cleanly while another fails, and inactive demo accounts get permanently deleted. | Pin each terminal to a verified, active account/server in config; test non-working servers on a different network (e.g., mobile hotspot) to isolate ISP/routing blocks; do not auto-switch servers at runtime. |
+| **`Open an Account` wizard is missing your server** | The wizard only shows cached/recently scanned broker servers, not every trial node. | Use **File → Login to Trade Account** directly and rescan servers from the login/server field rather than relying on the wizard dropdown. |
+| **Copier runs on Master but fails silently on Slave** | **Algo Trading** and **Tools → Options → Expert Advisors** permissions (DLLs, WebRequest whitelist) are stored per terminal. | Verify green **Algo Trading** and matching EA permissions inside *every* slave instance. |
+| **RAM exhaustion causes "random" disconnects** | Each MT5 instance consumes roughly 300–800 MB of RAM depending on charts and history. | Close extra charts, cap history bars to `5000`, hide unused Market Watch symbols, and monitor `free -h`. |
+| **Host vs. Server time mismatch** | MT5 logs both local OS/Wine time and broker server time; clock drift confuses trade-freshness filters. | Sync your Linux host clock with NTP (`timedatectl status`) and always compare timestamps using UTC/broker time. |
